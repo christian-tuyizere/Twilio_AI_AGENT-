@@ -15,7 +15,7 @@
 Requirements: Node.js 18+, npm, a Twilio Voice account with Conversation Relay enabled, a Groq API key, and a publicly reachable HTTPS/WSS deployment or tunnel.
 
 1. Copy `.env.example` to `.env` and set the values. Never commit `.env` or paste keys into chat.
-2. Upgrade/fund or apply an eligible Twilio credit, enable Rwanda Voice Geo Permissions for the needed destinations, and choose a Twilio or verified outbound caller ID.
+2. Upgrade/fund or apply an eligible Twilio credit. In Voice Geo Permissions, enable only Rwanda and only the required number ranges; do not enable worldwide calling. Choose the explicit Twilio or verified number you want to use as the outbound caller ID and set it as `TWILIO_FROM_NUMBER`.
 3. In Twilio Console, enable the **Predictive and Generative AI/ML Features Addendum** under **Voice → Settings → Privacy & Security** to use Conversation Relay.
 4. Deploy this server on a public HTTPS host. Set `APP_BASE_URL` to the exact public HTTPS origin. The app derives `wss://.../twilio/relay` for Conversation Relay.
 5. Set the Twilio Voice number's incoming-call webhook to `https://YOUR_HOST/twilio/voice` with method **POST**.
@@ -41,7 +41,7 @@ DRIVER_NUMBERS=+2507XXXXXXXX,+2507YYYYYYYY
 PORT=3000
 ```
 
-`DRIVER_NUMBERS` is optional until delivery testing. List only authorized drivers in E.164 format. The first configured driver not already assigned an active order receives one offer; no automatic retry is implemented.
+`DRIVER_NUMBERS` is optional until delivery testing. List only authorized Rwandan mobile destinations in E.164 format (`+2507XXXXXXXX`). The server rejects other country codes. The first configured driver not already assigned an active order receives one offer; no automatic retry is implemented. Outbound calls use the caller ID you set in `TWILIO_FROM_NUMBER`; the app does not select caller IDs or dial arbitrary worldwide destinations. Customer update calls use a valid Rwanda caller number only, and only after opt-in.
 
 ## Demo checklist
 
