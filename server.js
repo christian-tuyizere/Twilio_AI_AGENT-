@@ -24,7 +24,10 @@ const sessions = new Map(); // Short-lived voice conversation state; completed o
 let db = { nextOrderNumber: 1, orders: [], calls: [] };
 let saveQueue = Promise.resolve();
 
-const DRIVER_NUMBERS = (process.env.DRIVER_NUMBERS || '').split(',').map(v => v.trim()).filter(v => /^\+\d{8,15}$/.test(v));
+// This Kigali prototype deliberately permits outbound destinations only to
+// Rwandan mobile numbers. Twilio Geo Permissions should also be limited to Rwanda.
+function isRwandanMobile(value) { return /^\+2507\d{8}$/.test(String(value || '')); }
+const DRIVER_NUMBERS = (process.env.DRIVER_NUMBERS || '').split(',').map(v => v.trim()).filter(isRwandanMobile);
 const missing = ['TWILIO_ACCOUNT_SID', 'TWILIO_AUTH_TOKEN', 'TWILIO_FROM_NUMBER', 'APP_BASE_URL', 'GROQ_API_KEY', 'DASHBOARD_PASSWORD']
   .filter(key => !process.env[key]);
 
@@ -102,7 +105,7 @@ function recordCall(type, to, sid, orderId, status = 'queued') {
   db.calls = db.calls.slice(0, 100);
 }
 async function placeCustomerUpdate(order, message) {
-  if (!client || !baseUrl() || !order.updatesOptIn || !order.customerPhone) return;
+  if (!client || !baseUrl() || !order.updatesOptIn || !isRwandanMobile(order.customerPhone)) return;
   const response = newTwiml();
   response.say({ voice: 'Polly.Joanna', language: 'en-US' }, `Hello, this is OrderFlow AI calling with an update about your order ${order.orderNumber}. ${message}`);
   response.hangup();
@@ -183,7 +186,7 @@ async function handleRelayTurn(session, utterance) {
     const order = {
       id: `ord_${Date.now()}_${serial}`, orderNumber: serial, items: String(result.order.items).slice(0, 500),
       fulfillment: result.order.fulfillment, address: result.order.fulfillment === 'delivery' ? String(result.order.address || '').slice(0, 300) : '',
-      customerPhone: session.caller || '', updatesOptIn: Boolean(result.order.updatesOptIn), status: 'new', driverPhone: null,
+      customerPhone: isRwandanMobile(session.caller) ? session.caller : '', updatesOptIn: Boolean(result.order.updatesOptIn), status: 'new', driverPhone: null,
       createdAt: now, updatedAt: now,
     };
     if (order.fulfillment === 'delivery' && !order.address) {
