@@ -16,7 +16,7 @@ This replaces the earlier one-call test page with an initial workflow: Twilio an
 
 ## Setup
 
-Requirements: Node.js 18+ and npm, a Twilio Voice account, and an OpenAI API key for speech understanding and order extraction.
+Requirements: Node.js 18+ and npm, a Twilio Voice account, and a Groq API key for speech understanding and order extraction.
 
 1. Copy `.env.example` to `.env` and fill in the server values. Never commit `.env`.
 2. In Twilio Console, allow outbound Rwanda Voice calls in **Voice → Settings → Geo Permissions**. Trial accounts may require each destination to be verified. Use a caller ID eligible for the account and route.
@@ -38,8 +38,8 @@ TWILIO_ACCOUNT_SID=AC...
 TWILIO_AUTH_TOKEN=your_twilio_auth_token
 TWILIO_FROM_NUMBER=+1...
 APP_BASE_URL=https://your-public-host.example
-OPENAI_API_KEY=your_openai_api_key
-OPENAI_MODEL=gpt-4o-mini
+GROQ_API_KEY=your_groq_api_key
+GROQ_MODEL=llama-3.3-70b-versatile
 DASHBOARD_USER=manager
 DASHBOARD_PASSWORD=replace_with_a_long_random_password
 DRIVER_NUMBERS=+2507XXXXXXXX,+2507YYYYYYYY
@@ -77,7 +77,7 @@ Twilio cannot reach `localhost`. For local development, expose port 3000 using a
 |---|---|---|
 | Twilio cannot reach the webhook | URL is local, tunnel expired, or path/method is wrong | Set a live public HTTPS `APP_BASE_URL`; configure `/twilio/voice` with POST. |
 | Webhook returns 403 | Twilio signature URL does not match the externally visible URL | Set `APP_BASE_URL` to the exact HTTPS origin Twilio calls and preserve the correct path/query. |
-| AI says the service is unavailable | `OPENAI_API_KEY` is missing, invalid, or provider request failed | Set a valid API key, check server logs, and verify the configured model is available. |
+| AI says the service is unavailable | `GROQ_API_KEY` is missing, invalid, or provider request failed | Set a valid Groq key, check server logs, and verify the configured model is available. |
 | Dashboard shows a configuration warning | Required environment variables are missing | Fill the named values in `.env` and restart the server. |
 | Dashboard returns 401 | Manager Basic Auth credentials were not entered or are incorrect | Use `DASHBOARD_USER` and `DASHBOARD_PASSWORD`. |
 | Driver is not called | No `DRIVER_NUMBERS`, no configured driver is free, or Twilio call creation failed | Add authorized E.164 driver numbers; check Twilio permissions and server logs. |
