@@ -54,7 +54,7 @@ async function init() {
   try {
     const config = await api('/api/config');
     document.getElementById('driverCount').textContent = config.driversConfigured;
-    const absent = config.missing.filter(key => ['TWILIO_ACCOUNT_SID', 'TWILIO_AUTH_TOKEN', 'TWILIO_FROM_NUMBER', 'APP_BASE_URL', 'OPENAI_API_KEY', 'DASHBOARD_PASSWORD'].includes(key));
+    const absent = config.missing.filter(key => ['TWILIO_ACCOUNT_SID', 'TWILIO_AUTH_TOKEN', 'TWILIO_FROM_NUMBER', 'APP_BASE_URL', 'GROQ_API_KEY', 'DASHBOARD_PASSWORD'].includes(key));
     if (absent.length) { setupBox.hidden = false; setupBox.textContent = `Configure these server variables to enable the prototype: ${absent.join(', ')}. DRIVER_NUMBERS is optional until you test delivery assignment.`; }
   } catch (err) { showError(err); }
   await refresh();
