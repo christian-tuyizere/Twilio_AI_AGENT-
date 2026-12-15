@@ -1,103 +1,64 @@
-const form = document.getElementById('callForm');
-const phoneInput = document.getElementById('phone');
-const button = document.getElementById('callButton');
-const stageSelect = document.getElementById('stage');
-const stageHint = document.getElementById('stageHint');
-const statusTitle = document.getElementById('statusTitle');
-const statusPill = document.getElementById('statusPill');
-const errorBox = document.getElementById('errorBox');
-const steps = [...document.querySelectorAll('#steps div')];
-let pollTimer;
+const setupBox = document.getElementById('setup');
+const orderList = document.getElementById('orders');
+const callList = document.getElementById('calls');
+const statuses = ['new', 'accepted', 'preparing', 'delayed', 'ready', 'assigned', 'delivering', 'delivered', 'cancelled'];
 
-function toE164(value) {
-  const cleaned = value.trim().replace(/[\s().-]/g, '');
-  if (/^07\d{8}$/.test(cleaned)) return `+250${cleaned.slice(1)}`;
-  if (/^2507\d{8}$/.test(cleaned)) return `+${cleaned}`;
-  return cleaned;
-}
-function explainError(message, code) {
-  const text = String(message || 'The call could not be started.');
-  if ([21215, 13227].includes(Number(code)) || /21215|13227/.test(text)) return 'Rwanda may not be enabled for outbound Voice in Twilio Geo Permissions. Enable Rwanda under Voice → Settings → Geo Permissions; this route may require High Risk permission.';
-  if (Number(code) === 21608 || /21608/.test(text)) return 'This is a Twilio trial account and the destination number is not verified. Verify it in Twilio Console or upgrade the account.';
-  if (Number(code) === 21211 || /21211/.test(text)) return 'Twilio considers this destination number invalid. Use a valid Rwandan number in E.164 format.';
-  if (Number(code) === 20003 || /20003/.test(text)) return 'Twilio rejected the credentials. Check TWILIO_ACCOUNT_SID and TWILIO_AUTH_TOKEN in the server environment.';
-  if (/insufficient funds|balance/i.test(text)) return 'The Twilio account may have insufficient funds. Check the account balance and billing status.';
-  return text;
-}
-function setStatus(status) {
-  const terminalFail = ['failed', 'busy', 'no-answer', 'canceled'].includes(status);
-  statusTitle.textContent = status === 'in-progress' ? 'Call connected' : status.charAt(0).toUpperCase() + status.slice(1).replace('-', ' ');
-  statusPill.textContent = status.toUpperCase().replace('-', ' ');
-  statusPill.className = `pill ${terminalFail ? 'fail' : (status === 'completed' ? 'active' : '')}`;
-  const order = ['queued', 'ringing', 'in-progress', 'completed'];
-  const currentIndex = order.indexOf(status);
-  steps.forEach((el, i) => {
-    el.classList.toggle('active', i === currentIndex);
-    el.classList.toggle('done', currentIndex > i || status === 'completed');
-  });
-  if (terminalFail) {
-    errorBox.hidden = false;
-    errorBox.textContent = status === 'busy' ? 'The destination line was busy.' : status === 'no-answer' ? 'The call was not answered before Twilio timed out.' : 'The call failed or was canceled. Check Twilio Console for its error code.';
+function safe(value) { return String(value ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]); }
+function dateLabel(value) { return value ? new Date(value).toLocaleString() : '—'; }
+async function api(path, options) {
+  const response = await fetch(path, options);
+  if (!response.ok) {
+    const text = await response.text();
+    throw new Error(response.status === 401 ? 'Manager login required. Use your dashboard username and password.' : text.slice(0, 250));
   }
-  if (['completed', 'failed', 'busy', 'no-answer', 'canceled'].includes(status)) {
-    button.disabled = false;
-    button.innerHTML = 'Call me now <span aria-hidden="true">↗</span>';
-    clearInterval(pollTimer);
-  }
+  return response.json();
 }
-stageSelect.addEventListener('change', () => {
-  stageHint.textContent = stageSelect.value === '2'
-    ? 'Stage 2 asks you to say yes or press 1. It requires APP_BASE_URL to point to this app over public HTTPS.'
-    : 'Stage 1 plays a short greeting. It needs a reachable status callback URL for live callback updates.';
-});
-fetch('/api/config').then(r => r.json()).then(config => {
-  const warning = document.getElementById('envWarning');
-  if (config.missing.length) {
-    warning.hidden = false;
-    warning.textContent = `Server configuration is incomplete. Missing environment variables: ${config.missing.join(', ')}.`;
-  }
-  if (!config.stage2Available) stageHint.textContent += ' Set APP_BASE_URL to enable Stage 2 and public status callbacks.';
-}).catch(() => {});
-
-form.addEventListener('submit', async event => {
-  event.preventDefault();
-  clearInterval(pollTimer);
-  errorBox.hidden = true;
-  errorBox.textContent = '';
-  const to = toE164(phoneInput.value);
-  phoneInput.value = to;
-  document.getElementById('networkValue').textContent = document.getElementById('network').value;
-  document.getElementById('sid').textContent = 'Starting…';
-  document.getElementById('duration').textContent = '—';
-  button.disabled = true;
-  button.textContent = 'Starting call…';
-  statusTitle.textContent = 'Requesting call';
-  statusPill.textContent = 'STARTING'; statusPill.className = 'pill';
+function renderOrders(orders) {
+  if (!orders.length) { orderList.innerHTML = '<div class="empty">No orders yet. Inbound Twilio orders will appear here after the caller confirms them.</div>'; return; }
+  orderList.innerHTML = orders.map(order => `<article class="order">
+    <div class="order-top"><h3>Order #${safe(order.orderNumber)}</h3><span class="badge ${safe(order.status)}">${safe(order.status)}</span></div>
+    <p>${safe(order.items)}</p>
+    <div class="order-meta"><span>${safe(order.fulfillment)}</span><span>${safe(order.address || 'Pickup')}</span><span>${safe(order.customerPhone || 'No caller ID')}</span><span>Placed ${safe(dateLabel(order.createdAt))}</span>${order.driverPhone ? `<span>Driver ${safe(order.driverPhone)}</span>` : ''}<span>Customer call updates ${order.updatesOptIn ? 'allowed' : 'not opted in'}</span></div>
+    <div class="order-actions"><label for="status-${safe(order.id)}">Update status</label><select id="status-${safe(order.id)}">${statuses.map(s => `<option value="${s}" ${s === order.status ? 'selected' : ''}>${s.replace('-', ' ')}</option>`).join('')}</select><button class="action" data-order="${safe(order.id)}">Save status</button></div>
+  </article>`).join('');
+  orderList.querySelectorAll('button[data-order]').forEach(button => button.addEventListener('click', async () => {
+    const id = button.dataset.order;
+    const status = document.getElementById(`status-${id}`).value;
+    button.disabled = true; button.textContent = 'Saving…';
+    try {
+      const result = await api(`/api/orders/${encodeURIComponent(id)}/status`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status }) });
+      if (result.driverOffer && !result.driverOffer.ok) alert(`Driver call not placed: ${result.driverOffer.reason}`);
+      await refresh();
+    } catch (err) { showError(err); button.disabled = false; button.textContent = 'Save status'; }
+  }));
+}
+function renderCalls(calls) {
+  if (!calls.length) { callList.innerHTML = '<div class="empty">No AI calls recorded yet.</div>'; return; }
+  callList.innerHTML = calls.map(call => `<div class="call-item"><div><strong>${safe(call.type)}${call.orderId ? ` · order ${safe(call.orderId)}` : ''}</strong><small>${safe(call.to)} · ${safe(call.sid)} · ${safe(dateLabel(call.createdAt))}${call.duration ? ` · ${safe(call.duration)} sec` : ''}</small></div><span class="call-status">${safe(call.status)}</span></div>`).join('');
+}
+function showError(err) { setupBox.hidden = false; setupBox.className = 'notice error'; setupBox.textContent = err.message; }
+async function refresh() {
   try {
-    const response = await fetch('/api/call', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ to, stage: stageSelect.value }) });
-    const data = await response.json();
-    if (!response.ok) throw Object.assign(new Error(data.error), { code: data.code });
-    document.getElementById('sid').textContent = data.sid;
-    setStatus(data.status || 'queued');
-    button.textContent = 'Call in progress…';
-    pollTimer = setInterval(async () => {
-      try {
-        const r = await fetch(`/api/call/${encodeURIComponent(data.sid)}`);
-        const current = await r.json();
-        if (!r.ok) throw new Error(current.error);
-        setStatus(current.status || 'queued');
-        if (current.duration !== null && current.duration !== undefined) document.getElementById('duration').textContent = `${current.duration} sec`;
-      } catch (e) {
-        errorBox.hidden = false; errorBox.textContent = `Status update problem: ${e.message}`;
-      }
-    }, 2000);
-  } catch (err) {
-    button.disabled = false;
-    button.innerHTML = 'Call me now <span aria-hidden="true">↗</span>';
-    statusTitle.textContent = 'Call could not start';
-    statusPill.textContent = 'ERROR'; statusPill.className = 'pill fail';
-    errorBox.hidden = false;
-    errorBox.textContent = explainError(err.message, err.code);
-    document.getElementById('sid').textContent = '—';
-  }
-});
+    const [orders, calls] = await Promise.all([api('/api/orders'), api('/api/calls')]);
+    renderOrders(orders); renderCalls(calls);
+    const active = orders.filter(o => !['delivered', 'cancelled'].includes(o.status));
+    document.getElementById('activeCount').textContent = active.length;
+    document.getElementById('attentionCount').textContent = orders.filter(o => ['delayed', 'ready'].includes(o.status)).length;
+    const day = new Date().toDateString();
+    document.getElementById('completeCount').textContent = orders.filter(o => o.status === 'delivered' && new Date(o.updatedAt).toDateString() === day).length;
+    document.getElementById('lastUpdated').textContent = `Updated ${new Date().toLocaleTimeString()}`;
+    setupBox.hidden = true;
+  } catch (err) { showError(err); }
+}
+async function init() {
+  try {
+    const config = await api('/api/config');
+    document.getElementById('driverCount').textContent = config.driversConfigured;
+    const absent = config.missing.filter(key => ['TWILIO_ACCOUNT_SID', 'TWILIO_AUTH_TOKEN', 'TWILIO_FROM_NUMBER', 'APP_BASE_URL', 'OPENAI_API_KEY', 'DASHBOARD_PASSWORD'].includes(key));
+    if (absent.length) { setupBox.hidden = false; setupBox.textContent = `Configure these server variables to enable the prototype: ${absent.join(', ')}. DRIVER_NUMBERS is optional until you test delivery assignment.`; }
+  } catch (err) { showError(err); }
+  await refresh();
+}
+document.getElementById('refresh').addEventListener('click', refresh);
+init();
+setInterval(refresh, 10000);
