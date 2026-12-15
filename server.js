@@ -203,7 +203,14 @@ async function handleRelayTurn(session, utterance) {
   return result.reply;
 }
 
-app.post('/twilio/connect-ended', requireTwilio, (_req, res) => {
+app.post('/twilio/connect-ended', requireTwilio, async (req, res) => {
+  const call = db.calls.find(entry => entry.sid === req.body.CallSid);
+  if (call) {
+    call.status = 'completed';
+    call.duration = req.body.CallDuration ? Number(req.body.CallDuration) : call.duration;
+    await persist();
+    log('inbound_relay_call_completed', { sid: call.sid, duration: call.duration || null });
+  }
   const response = newTwiml();
   response.say({ voice: 'Polly.Joanna', language: 'en-US' }, 'Thank you for calling. Goodbye.');
   response.hangup();
