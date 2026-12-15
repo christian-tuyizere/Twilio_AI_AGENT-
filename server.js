@@ -12,8 +12,8 @@ app.use(express.json({ limit: '32kb' }));
 app.use(express.static(path.join(__dirname, 'public')));
 
 const PORT = Number(process.env.PORT || 3000);
-const { TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_FROM_NUMBER, APP_BASE_URL, OPENAI_API_KEY } = process.env;
-const OPENAI_MODEL = process.env.OPENAI_MODEL || 'gpt-4o-mini';
+const { TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_FROM_NUMBER, APP_BASE_URL, GROQ_API_KEY } = process.env;
+const GROQ_MODEL = process.env.GROQ_MODEL || 'llama-3.3-70b-versatile';
 const DASHBOARD_USER = process.env.DASHBOARD_USER || 'manager';
 const DASHBOARD_PASSWORD = process.env.DASHBOARD_PASSWORD || '';
 const STORE_PATH = path.join(__dirname, 'data', 'store.json');
@@ -23,7 +23,7 @@ let db = { nextOrderNumber: 1, orders: [], calls: [] };
 let saveQueue = Promise.resolve();
 
 const DRIVER_NUMBERS = (process.env.DRIVER_NUMBERS || '').split(',').map(v => v.trim()).filter(v => /^\+\d{8,15}$/.test(v));
-const missing = ['TWILIO_ACCOUNT_SID', 'TWILIO_AUTH_TOKEN', 'TWILIO_FROM_NUMBER', 'APP_BASE_URL', 'OPENAI_API_KEY', 'DASHBOARD_PASSWORD']
+const missing = ['TWILIO_ACCOUNT_SID', 'TWILIO_AUTH_TOKEN', 'TWILIO_FROM_NUMBER', 'APP_BASE_URL', 'GROQ_API_KEY', 'DASHBOARD_PASSWORD']
   .filter(key => !process.env[key]);
 
 function log(event, data = {}) { console.log(new Date().toISOString(), event, JSON.stringify(data)); }
@@ -81,9 +81,9 @@ function gatherPrompt(response, prompt, callSid, attempt = 0) {
 async function askOrderAssistant(session, utterance, caller) {
   const system = `You are OrderFlow AI, the disclosed AI phone receptionist for a Kigali restaurant. Be warm, concise, and ask one question at a time. Collect: requested food/items and quantities, pickup or delivery, delivery location if delivery, and permission for an automated order update call. Caller ID is attached by the server; do not ask for a phone number. Confirm all collected details in plain language and ask whether they are correct. If they correct any detail, update it and confirm again. Only set confirmed=true after the caller clearly says yes to the full summary. Do not invent menu items, availability, prices, delivery times, or order status. If an item request is unclear, ask. If the caller asks for order status rather than placing a new order, say a manager can help for now. Return a JSON object only with keys: reply (string to speak), order (object with items string, fulfillment 'delivery' or 'pickup', address string, updatesOptIn boolean) or null, confirmed (boolean). Set order=null until all required details are known and caller has explicitly confirmed.`;
   const messages = [{ role: 'system', content: system }, ...session.messages, { role: 'user', content: utterance }];
-  const answer = await fetch('https://api.openai.com/v1/chat/completions', {
-    method: 'POST', headers: { Authorization: `Bearer ${OPENAI_API_KEY}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model: OPENAI_MODEL, temperature: 0.2, response_format: { type: 'json_object' }, messages }),
+  const answer = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+    method: 'POST', headers: { Authorization: `Bearer ${GROQ_API_KEY}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: GROQ_MODEL, temperature: 0.2, response_format: { type: 'json_object' }, messages }),
     signal: AbortSignal.timeout(9000),
   });
   if (!answer.ok) throw new Error(`AI service returned HTTP ${answer.status}`);
@@ -135,7 +135,7 @@ async function callAvailableDriver(order) {
 app.get('/api/config', (_req, res) => res.json({
   missing,
   driversConfigured: DRIVER_NUMBERS.length,
-  aiConfigured: Boolean(OPENAI_API_KEY),
+  aiConfigured: Boolean(GROQ_API_KEY),
   twilioConfigured: Boolean(client && TWILIO_FROM_NUMBER),
   publicUrlConfigured: Boolean(APP_BASE_URL),
 }));
@@ -204,7 +204,7 @@ app.post('/twilio/customer-turn', requireTwilio, async (req, res) => {
     return res.type('text/xml').send(response.toString());
   }
   try {
-    if (!OPENAI_API_KEY) throw new Error('AI is not configured');
+    if (!GROQ_API_KEY) throw new Error('AI is not configured');
     const result = await askOrderAssistant(session, utterance, caller);
     if (result.confirmed && result.order && result.order.items && ['delivery', 'pickup'].includes(result.order.fulfillment)) {
       const now = new Date().toISOString();
