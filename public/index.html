@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0a1020">
+  <title>OrderFlow AI – Phone Connection Test</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <main class="shell">
+    <header class="brand"><span class="mark" aria-hidden="true">OF</span><div><p class="eyebrow">ORDERFLOW AI</p><h1>Phone Connection Test</h1></div></header>
+    <p class="intro">A small, controlled test call to your approved Rwandan mobile number.</p>
+    <section id="envWarning" class="notice warning" role="alert" hidden></section>
+    <section class="card">
+      <form id="callForm">
+        <label for="phone">Destination number</label>
+        <div class="phone-row"><span class="flag" aria-hidden="true">RW</span><input id="phone" name="phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="07XXXXXXXX or +2507XXXXXXXX" required></div>
+        <p class="hint">Local format 07XXXXXXXX is converted to +2507XXXXXXXX. Only numbers listed in the server allowlist can be called.</p>
+        <div class="form-grid">
+          <div><label for="network">Network <span class="muted">(your notes)</span></label><select id="network"><option>MTN</option><option>Airtel</option></select></div>
+          <div><label for="stage">Call mode</label><select id="stage"><option value="1">Stage 1 · Play greeting</option><option value="2">Stage 2 · Interactive test</option></select></div>
+        </div>
+        <p id="stageHint" class="hint">Stage 1 plays a short greeting. It needs a reachable status callback URL for live callback updates.</p>
+        <button id="callButton" type="submit">Call me now <span aria-hidden="true">↗</span></button>
+      </form>
+    </section>
+    <section class="card status-card" aria-live="polite">
+      <div class="status-heading"><div><p class="eyebrow">LIVE CALL STATUS</p><h2 id="statusTitle">Ready to test</h2></div><span id="statusPill" class="pill idle">READY</span></div>
+      <div class="steps" id="steps"><div data-status="queued">Queued</div><div data-status="ringing">Ringing</div><div data-status="in-progress">In progress</div><div data-status="completed">Completed</div></div>
+      <div class="details"><div><span>Duration</span><strong id="duration">—</strong></div><div><span>Twilio Call SID</span><strong id="sid">—</strong></div><div><span>Network note</span><strong id="networkValue">—</strong></div></div>
+      <div id="errorBox" class="notice error" role="alert" hidden></div>
+    </section>
+    <p class="cost-note"><strong>Estimated cost:</strong> Rwanda mobile is roughly $0.55/minute; a 30-second test is about $0.28. Actual rates can vary—check Twilio Console.</p>
+    <footer>Calls are capped at 60 seconds. Server-side rate limit: 1 call per 30 seconds, 10 per day.</footer>
+  </main>
+  <script src="/app.js" defer></script>
+</body>
+</html>
