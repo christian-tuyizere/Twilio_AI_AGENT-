@@ -2,6 +2,8 @@
 require('dotenv').config();
 const express = require('express');
 const twilio = require('twilio');
+const http = require('http');
+const { WebSocketServer, WebSocket } = require('ws');
 const fs = require('fs/promises');
 const path = require('path');
 
@@ -64,18 +66,18 @@ function persist() {
   return saveQueue;
 }
 function newTwiml() { return new twilio.twiml.VoiceResponse(); }
-function gatherPrompt(response, prompt, callSid, attempt = 0) {
-  const gather = response.gather({
-    input: 'speech', action: `${baseUrl()}/twilio/customer-turn`, method: 'POST',
-    language: 'en-US', speechTimeout: 'auto', timeout: 7, actionOnEmptyResult: true,
-    hints: 'order, delivery, pickup, restaurant, food, yes, no',
-  });
-  gather.say({ voice: 'Polly.Joanna', language: 'en-US' }, prompt);
-  // Twilio routes empty speech to the same turn endpoint. Persist only the attempt count.
-  const session = sessions.get(callSid) || { messages: [], attempts: 0 };
-  session.attempts = attempt;
-  sessions.set(callSid, session);
-  response.redirect({ method: 'POST' }, `${baseUrl()}/twilio/no-input?callSid=${encodeURIComponent(callSid)}`);
+function relayUrl() {
+  if (!APP_BASE_URL || !APP_BASE_URL.startsWith('https://')) return '';
+  return `${APP_BASE_URL.replace(/^https:/, 'wss:').replace(/\/$/, '')}/twilio/relay`;
+}
+function isValidRelayHandshake(req) {
+  if (!TWILIO_AUTH_TOKEN || !relayUrl()) return false;
+  const signature = req.headers['x-twilio-signature'] || '';
+  const configured = relayUrl();
+  // Twilio signs the public WebSocket URL. The HTTPS form is also accepted for
+  // compatibility with reverse proxies that normalize the scheme during upgrade.
+  const candidates = [configured, `${configured}/`, configured.replace(/^wss:/, 'https:')];
+  return candidates.some(url => twilio.validateRequest(TWILIO_AUTH_TOKEN, signature, url, {}));
 }
 
 async function askOrderAssistant(session, utterance, caller) {
@@ -162,81 +164,47 @@ app.patch('/api/orders/:id/status', managerOnly, async (req, res) => {
 });
 
 app.post('/twilio/voice', requireTwilio, (req, res) => {
-  const callSid = req.body.CallSid;
-  if (callSid) sessions.set(callSid, { messages: [], attempts: 0, caller: req.body.From || '' });
-  const response = newTwiml();
-  gatherPrompt(response, 'Hello, you have reached the restaurant. I am OrderFlow AI, an automated assistant. I can help you place an order. What would you like today?', callSid);
-  res.type('text/xml').send(response.toString());
-  log('incoming_customer_call', { sid: callSid, from: req.body.From || '' });
+  if (!relayUrl()) return res.status(503).send('Set APP_BASE_URL to a public HTTPS URL before connecting Twilio Conversation Relay.');
+  // Conversation Relay provides live speech recognition and speech synthesis;
+  // the app processes final caller turns over the authenticated WebSocket.
+  const xml = `<?xml version="1.0" encoding="UTF-8"?><Response><Connect action="${baseUrl()}/twilio/connect-ended" method="POST"><ConversationRelay url="${relayUrl()}" language="en-US" ttsProvider="Amazon" voice="Joanna-Neural" welcomeGreeting="Hello, you have reached the restaurant. I am OrderFlow AI, an automated assistant. What would you like to order today?" welcomeGreetingInterruptible="any" interruptible="any" applicationReconnect="true" /></Connect></Response>`;
+  log('conversation_relay_started', { sid: req.body.CallSid || null });
+  res.type('text/xml').send(xml);
 });
 
-app.post('/twilio/no-input', requireTwilio, (req, res) => {
-  const callSid = req.query.callSid;
-  const session = sessions.get(callSid) || { caller: '' };
-  session.attempts = (session.attempts || 0) + 1;
-  sessions.set(callSid, session);
-  const response = newTwiml();
-  if (session.attempts >= 3) {
-    response.say({ voice: 'Polly.Joanna', language: 'en-US' }, 'I am sorry we could not hear you. Please call again or speak with a team member. Goodbye.');
-    response.hangup();
-    sessions.delete(callSid);
-  } else {
-    gatherPrompt(response, 'Sorry, I did not hear that. Please tell me what you would like to order.', callSid, session.attempts);
+async function handleRelayTurn(session, utterance) {
+  if (session.orderNumber) {
+    return `Your order number ${session.orderNumber} has been sent to the restaurant team. Please call again if you need help with changes.`;
   }
-  res.type('text/xml').send(response.toString());
-});
-
-app.post('/twilio/customer-turn', requireTwilio, async (req, res) => {
-  const callSid = req.body.CallSid;
-  const utterance = String(req.body.SpeechResult || '').trim();
-  const caller = String(req.body.From || sessions.get(callSid)?.caller || '');
-  const session = sessions.get(callSid) || { messages: [], caller, attempts: 0 };
-  const response = newTwiml();
-  if (!utterance) {
-    session.attempts = (session.attempts || 0) + 1;
-    if (session.attempts >= 3) {
-      response.say({ voice: 'Polly.Joanna', language: 'en-US' }, 'I am sorry we could not hear you. Please call again or speak with a team member. Goodbye.');
-      response.hangup();
-      sessions.delete(callSid);
+  const result = await askOrderAssistant(session, utterance, session.caller);
+  if (result.confirmed && result.order && result.order.items && ['delivery', 'pickup'].includes(result.order.fulfillment)) {
+    const now = new Date().toISOString();
+    const serial = String(db.nextOrderNumber++).padStart(4, '0');
+    const order = {
+      id: `ord_${Date.now()}_${serial}`, orderNumber: serial, items: String(result.order.items).slice(0, 500),
+      fulfillment: result.order.fulfillment, address: result.order.fulfillment === 'delivery' ? String(result.order.address || '').slice(0, 300) : '',
+      customerPhone: session.caller || '', updatesOptIn: Boolean(result.order.updatesOptIn), status: 'new', driverPhone: null,
+      createdAt: now, updatedAt: now,
+    };
+    if (order.fulfillment === 'delivery' && !order.address) {
+      result.reply = 'I still need the delivery location before I can confirm this order. What is the full delivery address or location?';
+      session.messages[session.messages.length - 1].content = result.reply;
     } else {
-      gatherPrompt(response, 'I did not catch that. Could you say that again?', callSid, session.attempts);
+      db.orders.unshift(order);
+      await persist();
+      session.orderNumber = order.orderNumber;
+      log('customer_order_created', { orderId: order.id, orderNumber: order.orderNumber, fulfillment: order.fulfillment });
+      return `Thank you. Your order number is ${order.orderNumber}. The restaurant team has received it.`;
     }
-    return res.type('text/xml').send(response.toString());
   }
-  try {
-    if (!GROQ_API_KEY) throw new Error('AI is not configured');
-    const result = await askOrderAssistant(session, utterance, caller);
-    if (result.confirmed && result.order && result.order.items && ['delivery', 'pickup'].includes(result.order.fulfillment)) {
-      const now = new Date().toISOString();
-      const serial = String(db.nextOrderNumber++).padStart(4, '0');
-      const order = {
-        id: `ord_${Date.now()}_${serial}`, orderNumber: serial, items: String(result.order.items).slice(0, 500),
-        fulfillment: result.order.fulfillment, address: result.order.fulfillment === 'delivery' ? String(result.order.address || '').slice(0, 300) : '',
-        customerPhone: caller, updatesOptIn: Boolean(result.order.updatesOptIn), status: 'new', driverPhone: null,
-        createdAt: now, updatedAt: now,
-      };
-      if (order.fulfillment === 'delivery' && !order.address) {
-        result.reply = 'I still need the delivery location before I can confirm this order. What is the full delivery address or location?';
-      } else {
-        db.orders.unshift(order);
-        await persist();
-        log('customer_order_created', { orderId: order.id, orderNumber: order.orderNumber, fulfillment: order.fulfillment });
-        sessions.delete(callSid);
-        response.say({ voice: 'Polly.Joanna', language: 'en-US' }, `Thank you. Your order number is ${order.orderNumber}. The restaurant team has received it.`);
-        response.hangup();
-        return res.type('text/xml').send(response.toString());
-      }
-    }
-    sessions.set(callSid, session);
-    gatherPrompt(response, result.reply, callSid, session.attempts || 0);
-    res.type('text/xml').send(response.toString());
-  } catch (err) {
-    log('order_assistant_error', { sid: callSid, message: err.message });
-    response.say({ voice: 'Polly.Joanna', language: 'en-US' }, 'I am sorry, the automated ordering service is temporarily unavailable. Please call the restaurant again or speak with a team member. Goodbye.');
-    response.hangup();
-    sessions.delete(callSid);
-    res.type('text/xml').send(response.toString());
-  }
+  return result.reply;
+}
+
+app.post('/twilio/connect-ended', requireTwilio, (_req, res) => {
+  const response = newTwiml();
+  response.say({ voice: 'Polly.Joanna', language: 'en-US' }, 'Thank you for calling. Goodbye.');
+  response.hangup();
+  res.type('text/xml').send(response.toString());
 });
 
 app.post('/twilio/driver-response', requireTwilio, async (req, res) => {
@@ -268,12 +236,80 @@ app.post('/twilio/status', requireTwilio, async (req, res) => {
   res.sendStatus(204);
 });
 
+const server = http.createServer(app);
+const relayServer = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 });
+server.on('upgrade', (req, socket, head) => {
+  const pathname = new URL(req.url || '/', 'http://localhost').pathname;
+  if (pathname !== '/twilio/relay' || !isValidRelayHandshake(req)) {
+    log('relay_websocket_rejected', { pathname });
+    socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+    socket.destroy();
+    return;
+  }
+  relayServer.handleUpgrade(req, socket, head, ws => relayServer.emit('connection', ws, req));
+});
+
+relayServer.on('connection', ws => {
+  let callSid = '';
+  ws.on('message', async raw => {
+    let message;
+    try { message = JSON.parse(raw.toString()); }
+    catch { log('relay_bad_json'); return; }
+    if (message.type === 'setup') {
+      callSid = String(message.callSid || message.sessionId || '');
+      ws.orderflowCallSid = callSid;
+      const session = sessions.get(callSid) || { messages: [], caller: String(message.from || ''), callSid };
+      session.caller = session.caller || String(message.from || '');
+      sessions.set(callSid, session);
+      if (!db.calls.some(call => call.sid === callSid)) {
+        recordCall('inbound customer', 'inbound', callSid, null, 'in-progress');
+        await persist();
+      }
+      log('relay_session_ready', { sid: callSid });
+      return;
+    }
+    if (message.type === 'interrupt') {
+      log('relay_caller_interrupted', { sid: callSid });
+      return;
+    }
+    if (message.type === 'error') {
+      log('relay_twilio_error', { sid: callSid, description: String(message.description || '').slice(0, 240) });
+      return;
+    }
+    if (message.type !== 'prompt' || message.last === false) return;
+
+    const session = sessions.get(callSid);
+    if (!session) {
+      ws.send(JSON.stringify({ type: 'text', token: 'I am sorry, I lost the call session. Please call again.', last: true }));
+      return;
+    }
+    const utterance = String(message.voicePrompt || '').trim();
+    try {
+      if (!GROQ_API_KEY) throw new Error('GROQ_API_KEY is not configured');
+      const reply = utterance
+        ? await handleRelayTurn(session, utterance)
+        : 'I did not catch that. Please tell me what you would like to order.';
+      if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'text', token: reply, last: true, interruptible: true }));
+    } catch (err) {
+      log('order_assistant_error', { sid: callSid, message: String(err.message || 'AI error').slice(0, 200) });
+      if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'text', token: 'I am sorry, the automated ordering service is temporarily unavailable. Please call again or speak with a team member.', last: true }));
+    }
+  });
+  ws.on('close', () => {
+    const sid = ws.orderflowCallSid;
+    log('relay_session_closed', { sid: sid || null });
+    if (sid) setTimeout(() => sessions.delete(sid), 15 * 60 * 1000).unref();
+  });
+  ws.on('error', error => log('relay_socket_error', { sid: ws.orderflowCallSid || null, message: error.message }));
+});
+
 async function start() {
   try {
     const contents = await fs.readFile(STORE_PATH, 'utf8');
     db = { ...db, ...JSON.parse(contents) };
   } catch (err) { if (err.code !== 'ENOENT') log('store_load_error', { message: err.message }); }
   await fs.mkdir(path.dirname(STORE_PATH), { recursive: true });
-  app.listen(PORT, () => log('server_started', { port: PORT, missing, driversConfigured: DRIVER_NUMBERS.length }));
+  server.listen(PORT, () => log('server_started', { port: PORT, missing, driversConfigured: DRIVER_NUMBERS.length }));
 }
 start();
+
